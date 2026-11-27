@@ -1,2 +1,290 @@
-# layerfile
-Layerfile - file format specification and Python driver
+# Layerfile (`.lyr`) Version 2: Format Specification & Guide
+
+[![Format Version](https://img.shields.io/badge/Layerfile-v2.0-blue.svg)](#)
+[![Container](https://img.shields.io/badge/Container-ZIP_/_JSON-success.svg)](#)
+[![Python Compatibility](https://img.shields.io/badge/Python-3.10+-yellow.svg)](#)
+[![License: CC BY-SA 4.0](https://img.shields.io/badge/License-CC_BY--SA_4.0-lightgrey.svg)](https://creativecommons.org/licenses/by-sa/4.0/)
+
+A **Layerfile (`.lyr`)** is a portable spatial and design project container designed for speed, simplicity, and human-readability.
+
+## Table of Contents
+- [1. Overview & Philosophy](#1-overview--philosophy)
+- [2. Archive Architecture](#2-archive-architecture)
+  - [The Manifest (`in.txt`)](#the-manifest-intxt)
+- [3. Object Type 1: Stakes](#3-object-type-1-stakes)
+  - [Stake Types](#stake-types)
+  - [Stake Schema](#stake-schema)
+- [4. Object Type 2: Layers & Features](#4-object-type-2-layers--features)
+  - [Relational Stake Rules](#relational-stake-rules)
+  - [Layer Schema](#layer-schema)
+  - [Features & Points](#features--points)
+- [5. Object Type 3: Metadata](#5-object-type-3-metadata)
+- [6. Validation & Rule Matrix](#6-validation--rule-matrix)
+- [License](#license)
+
+---
+
+## 1. Overview & Philosophy
+
+While **Version 1** of the Layerfile format was a monolithic SQLite database with a renamed file extension, **Version 2** transitions to a standard **ZIP archive** containing structured, human-readable JSON files. This architectural shift prioritizes:
+
+* **Speed & Portability:** Can be parsed and written natively in Python using strictly standard library modules (`zipfile`, `json`, `dataclasses`), requiring zero third-party dependencies or database drivers.
+* **Human Readability & Troubleshooting:** In the event of corruption or debugging, any user can rename a `.lyr` file to `.zip` (or run a standard `unzip` command) and inspect cleanly formatted text files in any basic text editor.
+
+> [!NOTE]
+> **Backwards-Compatibility Awareness:** Because both v1 and v2 share the `.lyr` extension, v2 drivers inspect the first 16 bytes of a file before opening it. If the `SQLite format 3` magic header is detected, the v2 driver gracefully rejects the file and instructs the user to use a v1 tool or migration script.
+
+---
+
+## 2. Archive Architecture
+
+When extracted, a Layerfile v2 archive organizes its contents into a root manifest file (`in.txt`) and up to three virtual subdirectories corresponding to the three valid object types: `layers`, `stakes`, and `metadata`.
+
+```text
+project_name.lyr (ZIP Archive)
+├── in.txt
+├── layers/
+│   ├── utility_trench.json
+│   └── road_grade.json
+├── stakes/
+│   ├── main_hub_a.json
+│   └── temp_ref_01.json
+└── metadata/
+    └── project_info.json
+```
+
+### The Manifest (`in.txt`)
+
+To be considered a valid Layerfile v2, the root of the `.lyr` archive **must** contain a file named `in.txt`. Despite the `.txt` file extension, its contents are strictly formatted as **JSON**.
+
+`in.txt` serves two vital functions:
+1. **Header Information:** Stores the human-readable `project_name`, the format `version` (`2`), and the last-modified Unix Epoch `timestamp`.
+2. **Object Registry:** Acts as a complete inventory of every object inside the archive, mapping each object's unique ID to its internal file path within the ZIP bundle.
+
+> [!IMPORTANT]
+> If an object file exists in the archive's folders but is not registered in `in.txt`, it is ignored by the driver. Conversely, if an object is listed in `in.txt` but the corresponding file is missing from the archive, the Layerfile is considered corrupted.
+
+<details>
+<summary><b>📄 View Example <code>in.txt</code></b> (Click to expand)</summary>
+
+```json
+{
+    "project_name": "Highway 99 Utilities",
+    "version": 2,
+    "timestamp": 1708795200,
+    "objects": {
+        "layers": {
+            "utility_trench": "layers/utility_trench.json"
+        },
+        "stakes": {
+            "main_hub_a": "stakes/main_hub_a.json",
+            "temp_ref_01": "stakes/temp_ref_01.json"
+        },
+        "metadata": {
+            "project_info": "metadata/project_info.json"
+        }
+    }
+}
+```
+</details>
+
+---
+
+## 3. Object Type 1: Stakes
+
+A **Stake** represents an individual, discrete point marking a specific geographic location. Each stake is stored as its own JSON file inside the `stakes/` directory.
+
+### Stake Types
+A stake must be categorized as one of two types:
+* `hub` — A primary control point or permanent anchor used as the point of reference for Layers.
+* `reference` — A secondary, temporary, or informational marker.
+
+### Stake Schema
+
+| Field | Type | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `latitude` | `Float` | ✅ | Decimal degrees (valid range: `-90.0` to `90.0`). |
+| `longitude` | `Float` | ✅ | Decimal degrees (valid range: `-180.0` to `180.0`). |
+| `elevation` | `Float` | ✅ | Elevation or altitude value (e.g., meters above sea level). |
+| `stake_type` | `String` | ✅ | Must be either `"hub"` or `"reference"`. |
+| `timestamp` | `Integer` | ✅ | Unix Epoch timestamp indicating when the stake was captured or created. |
+| `name` | `String` \| `Null` | ❌ | A human-readable label for the stake. Defaults to `null`. |
+| `notes` | `String` \| `Null` | ❌ | Freeform text notes regarding the stake or its physical location. Defaults to `null`. |
+| `metadata` | `Object` | ❌ | A generic key-value dictionary for extensible information (e.g., GNSS equipment used, accuracy metrics, operator). Defaults to `{}`. |
+
+<details>
+<summary><b>📄 View Example Stake File (<code>stakes/main_hub_a.json</code>)</b> (Click to expand)</summary>
+
+```json
+{
+    "latitude": 36.778259,
+    "longitude": -119.417931,
+    "elevation": 89.0,
+    "stake_type": "hub",
+    "timestamp": 1708791055,
+    "name": "Main Control Hub A",
+    "notes": "Brass cap in concrete monument near mile marker 42.",
+    "metadata": {
+        "equipment": "Trimble R12i",
+        "serial_number": "SN-994821",
+        "horizontal_accuracy_m": 0.008,
+        "operator": "J. Doe"
+    }
+}
+```
+</details>
+
+---
+
+## 4. Object Type 2: Layers & Features
+
+A **Layer** is a logical plane or grouping of spatial data anchored to a physical point of reference (a Stake). Each layer is saved as an individual JSON file in the `layers/` directory and contains multiple items known as **Features**.
+
+### Relational Stake Rules
+Every layer **must** be associated with a stake via its `stake_id` property. To maintain spatial and relational integrity across a project, Layerfile v2 enforces two rules regarding how layers and stakes interact:
+
+> [!WARNING]
+> **Rule 1: Hub Stake Auto-Promotion**  
+> A layer's point of reference should be a `hub` stake. If a user selects a `reference` stake as a layer's point of reference, the driver **alerts the user**, automatically generates a new `hub` stake with identical coordinates and data (e.g., duplicating `ref_01` into `ref_01_hub`), and binds the layer to the newly promoted `hub` stake.
+
+> [!CAUTION]
+> **Rule 2: Deletion Protection Lock**  
+> Once a stake is associated with a layer, **that stake cannot be deleted**. To delete the stake, the user must first remove the association by reassigning the layer to a different stake (or by generating a duplicate copy of the stake under a new ID and binding the layer to the copy).
+
+### Layer Schema
+
+| Field | Type | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `stake_id` | `String` | ✅ | The ID of the `hub` stake acting as the point of reference for this layer. |
+| `name` | `String` \| `Null` | ❌ | Human-readable name for the layer. Defaults to `null`. |
+| `timestamp` | `Integer` | ✅ | Unix Epoch timestamp of when the layer was created or last modified. |
+| `features` | `Object` | ✅ | A dictionary of Feature objects mapped by their unique `feature_id`. |
+| `metadata` | `Object` | ❌ | Arbitrary key-value metadata describing the layer as a whole. Defaults to `{}`. |
+
+---
+
+### Features & Points
+
+Features are the individual geometric or spatial items stored inside a layer's `features` dictionary.
+
+#### Feature Categories
+Every feature must belong to one of three vertical categories:
+* `sub-surface` — Below ground grade
+* `surface` — At ground grade
+* `supra-surface` — Above ground grade
+
+> [!TIP]
+> **Category Composition Guideline (Warning vs. Enforcement):**  
+> A layer can contain any combination of the three categories. However, as a best practice, any layer containing a `sub-surface` feature or a `supra-surface` feature should also contain a `surface` feature to serve as a ground-grade baseline. If a layer has `sub-surface` or `supra-surface` features without a corresponding `surface` feature, the driver will emit a non-fatal warning to the user, but will still allow the file to save.
+
+#### Feature Types & Point Attributes
+Every feature specifies a `feature_type`. While types can vary, the most common is `"line"` (an ordered sequence of points used to plot a line).
+
+Each point in a `"line"` feature is a flat `key:value` dictionary:
+* **Required Attributes:** `latitude` and `longitude`.
+* **Pre-defined Standard Attributes:** `elevation`, `HDOP`, `VDOP`, `PDOP`, and `timestamp`.
+* **User-Defined Attributes:** Users may define any custom `key:value` attributes on a point (e.g., storing 3D design parameters, CAD model references, pipe diameters, or soil conditions).
+
+#### Feature Schema
+
+| Field | Type | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `category` | `String` | ✅ | Must be `"sub-surface"`, `"surface"`, or `"supra-surface"`. |
+| `feature_type` | `String` | ✅ | The type of feature (most commonly `"line"`). |
+| `points` | `Array<Object>` | ⚠️ | **Required if `feature_type` is `"line"`.** An ordered array of point dictionaries containing at least `latitude` and `longitude`. |
+| `data` | `Object` | ❌ | Used to store feature-level properties or non-point generation data. Defaults to `{}`. |
+
+<details>
+<summary><b>📄 View Example Layer File (<code>layers/utility_trench.json</code>)</b> (Click to expand)</summary>
+
+```json
+{
+    "stake_id": "main_hub_a",
+    "name": "Fiber Optic Utility Trench",
+    "timestamp": 1708795000,
+    "metadata": {
+        "contractor": "Apex Excavation",
+        "phase": "1A"
+    },
+    "features": {
+        "surface_grade": {
+            "category": "surface",
+            "feature_type": "line",
+            "points": [
+                {
+                    "latitude": 36.778259,
+                    "longitude": -119.417931,
+                    "elevation": 89.0
+                },
+                {
+                    "latitude": 36.778500,
+                    "longitude": -119.418100,
+                    "elevation": 88.9
+                }
+            ],
+            "data": {
+                "surface_material": "asphalt"
+            }
+        },
+        "fiber_conduit_A": {
+            "category": "sub-surface",
+            "feature_type": "line",
+            "points": [
+                {
+                    "latitude": 36.778259,
+                    "longitude": -119.417931,
+                    "elevation": 87.2,
+                    "HDOP": 0.7,
+                    "VDOP": 1.1,
+                    "cad_3d_ref": "conduit_4in_orange",
+                    "bend_radius_m": 1.5
+                },
+                {
+                    "latitude": 36.778500,
+                    "longitude": -119.418100,
+                    "elevation": 87.0,
+                    "HDOP": 0.8,
+                    "VDOP": 1.2,
+                    "cad_3d_ref": "conduit_4in_orange"
+                }
+            ],
+            "data": {
+                "owner": "Metro Telecom"
+            }
+        }
+    }
+}
+```
+</details>
+
+---
+
+## 5. Object Type 3: Metadata
+
+**Metadata** objects are general-purpose JSON files stored inside the `metadata/` directory (e.g., `metadata/project_info.json`). 
+
+Unlike Stakes and Layers, Metadata files do not enforce a rigid schema. They are designed to hold arbitrary, project-wide `key:value` dictionaries such as client details, revision histories, coordinate reference system (CRS) definitions, or software environment settings.
+
+---
+
+## 6. Validation & Rule Matrix
+
+When implementing or troubleshooting a Layerfile v2 driver, the following validation matrix applies:
+
+| Rule / Check | Severity | Driver Behavior |
+| :--- | :---: | :--- |
+| File header starts with `SQLite format 3` | 🔴 **Fatal Error** | Reject file as Layerfile v1; instruct user to migrate or use v1 driver. |
+| Missing or corrupted `in.txt` | 🔴 **Fatal Error** | Reject archive as an invalid Layerfile v2. |
+| File listed in `in.txt` is missing from ZIP | 🔴 **Fatal Error** | Raise integrity error. |
+| Coordinates out of bounds (`lat` not in `-90..90` or `lon` not in `-180..180`) | 🔴 **Fatal Error** | Reject Stake or Feature Point. |
+| Deleting a Stake associated with a Layer | 🔴 **Fatal Error** | Block deletion (`StakeInUseError`) until the Layer is reassigned to another Stake. |
+| Associating a `reference` Stake with a Layer | 🟡 **Warning / Auto-Action** | Emit warning, duplicate the `reference` Stake as a `hub` Stake, and bind Layer to the new `hub`. |
+| Layer has `sub-surface` or `supra-surface` features, but no `surface` feature | 🟡 **Warning** | Emit a non-fatal `LayerfileUserWarning`, but allow the Layer to be saved. |
+
+---
+
+## License
+
+The Layerfile format specification is © 2026 by Alec Bloss, and is licensed under CC BY-SA 4.0. To view a copy of this license, visit https://creativecommons.org/licenses/by-sa/4.0/
+
+The Python driver for working with Layerfiles is © 2026 by Alec Bloss, and is licensed under the Mozilla Public License, v 2.0. If a copy of the MPL was not distributed with this file, you can obtain one at https://mozilla.org/MPL/2.0/.
