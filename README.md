@@ -19,6 +19,8 @@ A **Layerfile (`.lyr`)** is a portable spatial and design project container desi
   - [Layer Schema](#layer-schema)
   - [Features & Points](#features--points)
 - [5. Object Type 3: Metadata](#5-object-type-3-metadata)
+  - [Multiple Metadata Objects & Differentiation](#multiple-metadata-objects--differentiation)
+  - [Metadata Schema & Structure](#metadata-schema--structure)
 - [6. Validation & Rule Matrix](#6-validation--rule-matrix)
 - [License](#license)
 
@@ -50,7 +52,9 @@ project_name.lyr (ZIP Archive)
 │   ├── main_hub_a.json
 │   └── temp_ref_01.json
 └── metadata/
-    └── project_info.json
+    ├── project_info.json
+    ├── crs_details.json
+    └── environment.json
 ```
 
 ### The Manifest (`in.txt`)
@@ -81,7 +85,9 @@ To be considered a valid Layerfile v2, the root of the `.lyr` archive **must** c
             "temp_ref_01": "stakes/temp_ref_01.json"
         },
         "metadata": {
-            "project_info": "metadata/project_info.json"
+            "project_info": "metadata/project_info.json",
+            "crs_details": "metadata/crs_details.json",
+            "environment": "metadata/environment.json"
         }
     }
 }
@@ -261,9 +267,50 @@ Each point in a `"line"` feature is a flat `key:value` dictionary:
 
 ## 5. Object Type 3: Metadata
 
-**Metadata** objects are general-purpose JSON files stored inside the `metadata/` directory (e.g., `metadata/project_info.json`). 
+**Metadata** objects are general-purpose JSON files stored inside the `metadata/` directory and registered under the `"metadata"` section of `in.txt`.
 
-Unlike Stakes and Layers, Metadata files do not enforce a rigid schema. They are designed to hold arbitrary, project-wide `key:value` dictionaries such as client details, revision histories, coordinate reference system (CRS) definitions, or software environment settings.
+### Multiple Metadata Objects & Differentiation
+A single Layerfile can contain **multiple Metadata objects**, each stored as its own JSON file (for example, `metadata/project_info.json`, `metadata/crs_details.json`, and `metadata/environment.json`). This allows users to cleanly separate different domains of project information rather than dumping everything into one massive file.
+
+To ensure that different metadata files can always be differentiated—both programmatically and when inspected by a human—every Metadata object **must** include an `"object_name"` attribute at its root.
+
+### Metadata Schema & Structure
+
+| Field | Type | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `object_name` | `String` | ✅ | A non-empty, human-readable name identifying the purpose or domain of this specific metadata file (e.g., `"Project & Client Details"` or `"Site Weather Conditions"`). |
+| `<custom_key>` | `Any JSON Value` | ❌ | Arbitrary `key:value` pairs. Keys must be strings; values can be any valid JSON data type (`String`, `Number`, `Boolean`, `Array`, `Null`, or nested `Object`). |
+
+<details>
+<summary><b>📄 View Example Metadata File 1 (<code>metadata/project_info.json</code>)</b> (Click to expand)</summary>
+
+```json
+{
+    "object_name": "Project & Client Details",
+    "client": "Department of Transportation",
+    "project_code": "DOT-2026-99",
+    "lead_surveyor": "A. Bloss",
+    "revisions": [
+        "2026-02-20: Initial site calibration",
+        "2026-02-24: Added fiber optic trench layer"
+    ]
+}
+```
+</details>
+
+<details>
+<summary><b>📄 View Example Metadata File 2 (<code>metadata/crs_details.json</code>)</b> (Click to expand)</summary>
+
+```json
+{
+    "object_name": "Coordinate Reference System",
+    "horizontal_crs": "EPSG:4326",
+    "vertical_datum": "NAVD88",
+    "geoid_model": "GEOID18",
+    "units": "meters"
+}
+```
+</details>
 
 ---
 
@@ -277,6 +324,7 @@ When implementing or troubleshooting a Layerfile v2 driver, the following valida
 | Missing or corrupted `in.txt` | 🔴 **Fatal Error** | Reject archive as an invalid Layerfile v2. |
 | File listed in `in.txt` is missing from ZIP | 🔴 **Fatal Error** | Raise integrity error. |
 | Coordinates out of bounds (`lat` not in `-90..90` or `lon` not in `-180..180`) | 🔴 **Fatal Error** | Reject Stake or Feature Point. |
+| Metadata root is not a `key:value` JSON object or is missing `object_name` | 🔴 **Fatal Error** | Reject Metadata object (`MetadataValidationError`). |
 | Deleting a Stake associated with a Layer | 🔴 **Fatal Error** | Block deletion (`StakeInUseError`) until the Layer is reassigned to another Stake. |
 | Associating a `reference` Stake with a Layer | 🟡 **Warning / Auto-Action** | Emit warning, duplicate the `reference` Stake as a `hub` Stake, and bind Layer to the new `hub`. |
 | Layer has `sub-surface` or `supra-surface` features, but no `surface` feature | 🟡 **Warning** | Emit a non-fatal `LayerfileUserWarning`, but allow the Layer to be saved. |
@@ -285,6 +333,6 @@ When implementing or troubleshooting a Layerfile v2 driver, the following valida
 
 ## License
 
-The Layerfile format specification is © 2026 by Alec Bloss, and is licensed under CC BY-SA 4.0. To view a copy of this license, visit https://creativecommons.org/licenses/by-sa/4.0/
+Layerfile Format © 2026 by Alec Bloss is licensed under CC BY-SA 4.0. To view a copy of this license, visit https://creativecommons.org/licenses/by-sa/4.0/
 
 The Python driver for working with Layerfiles is © 2026 by Alec Bloss, and is licensed under the Mozilla Public License, v 2.0. If a copy of the MPL was not distributed with this file, you can obtain one at https://mozilla.org/MPL/2.0/.

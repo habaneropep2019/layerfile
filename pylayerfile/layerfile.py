@@ -1,9 +1,3 @@
-# (C) 2026 Alec Bloss.
-# This Source Code Form is subject to the terms of the Mozilla Public
-# License, v. 2.0. If a copy of the MPL was not distributed with this
-# file, You can obtain one at https://mozilla.org.
-# SPDX-License-Identifier: MPL-2.0
-
 import zipfile
 import json
 import time
@@ -37,13 +31,17 @@ class LayerValidationError(LayerfileError):
     """Raised when a Layer or Feature fails schema validation."""
     pass
 
+class MetadataValidationError(LayerfileError):
+    """Raised when a Metadata object fails schema or key:value validation."""
+    pass
+
 class LayerfileUserWarning(UserWarning):
     """Non-fatal warnings for Layerfile best practices and auto-promotions."""
     pass
 
 
 # =====================================================================
-# Data Models (Stakes, Features, Layers)
+# Data Models (Stakes, Features, Layers, Metadata)
 # =====================================================================
 @dataclass
 class Stake:
@@ -220,8 +218,7 @@ class Layer:
     def validate(self):
         if not isinstance(self.stake_id, str) or not self.stake_id.strip():
             raise LayerValidationError("Layer must have a valid 'stake_id' string.")
-        
-        # Ensure all features inside dict are Feature instances and valid
+
         for f_id, feat in list(self.features.items()):
             if isinstance(feat, dict):
                 self.features[f_id] = Feature.from_dict(feat)
@@ -245,7 +242,7 @@ class Layer:
     def from_dict(cls, data: Dict[str, Any]) -> 'Layer':
         if "stake_id" not in data:
             raise LayerValidationError("Layer data is missing required 'stake_id'.")
-        
+
         raw_features = data.get("features", {})
         parsed_features = {
             f_id: Feature.from_dict(f_data) for f_id, f_data in raw_features.items()
@@ -257,6 +254,106 @@ class Layer:
             features=parsed_features,
             metadata=data.get("metadata", {})
         )
+
+
+@dataclass
+class Metadata:
+    """
+    Represents one of potentially many Layerfile v2 Metadata objects.
+    Requires an 'object_name' to differentiate it from other metadata files,
+    alongside arbitrary generic key:value data.
+    """
+    object_name: str
+    data: Dict[str, Any] = field(default_factory=dict)
+
+    def __init__(self, object_name: str, data: Optional[Dict[str, Any]] = None, **kwargs):
+        self.object_name = object_name
+        combined: Dict[str, Any] = {}
+        if data is not None:
+            if not isinstance(data, dict):
+                raise MetadataValidationError("Metadata 'data' must be a key:value dictionary.")
+            combined.update(data)
+        combined.update(kwargs)
+
+        # Prevent duplicate/conflicting 'object_name' inside the generic data dictionary
+        if "object_name" in combined:
+            del combined["object_name"]
+
+        self.data = combined
+        self.validate()
+
+    def validate(self):
+        if not isinstance(self.object_name, str) or not self.object_name.strip():
+            raise MetadataValidationError(
+                "Metadata must have a non-empty string 'object_name' to differentiate it."
+            )
+
+        if not isinstance(self.data, dict):
+            raise MetadataValidationError("Metadata container must be a key:value dictionary (JSON object).")
+
+        for k in self.data.keys():
+            if not isinstance(k, str):
+                raise MetadataValidationError(f"All metadata keys must be strings. Invalid key: {k!r}")
+
+        try:
+            json.dumps(self.data)
+        except (TypeError, OverflowError) as e:
+            raise MetadataValidationError(f"Metadata contains non-JSON-serializable values: {e}")
+
+    def __getitem__(self, key: str) -> Any:
+        if key == "object_name":
+            return self.object_name
+        return self.data[key]
+
+    def __setitem__(self, key: str, value: Any):
+        if not isinstance(key, str):
+            raise MetadataValidationError("Metadata key must be a string.")
+        if key == "object_name":
+            self.object_name = value
+        else:
+            self.data[key] = value
+        self.validate()
+
+    def __delitem__(self, key: str):
+        if key == "object_name":
+            raise MetadataValidationError("Cannot delete required 'object_name' from Metadata.")
+        del self.data[key]
+
+    def __contains__(self, key: str) -> bool:
+        return key == "object_name" or key in self.data
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if key == "object_name":
+            return self.object_name
+        return self.data.get(key, default)
+
+    def update(self, other: Dict[str, Any] = None, **kwargs):
+        combined = {}
+        if other:
+            combined.update(other)
+        combined.update(kwargs)
+        if "object_name" in combined:
+            self.object_name = combined.pop("object_name")
+        self.data.update(combined)
+        self.validate()
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serializes the Metadata object with 'object_name' at the top level alongside key:value pairs."""
+        self.validate()
+        out = {"object_name": self.object_name}
+        out.update(copy.deepcopy(self.data))
+        return out
+
+    @classmethod
+    def from_dict(cls, raw_data: Dict[str, Any]) -> 'Metadata':
+        if not isinstance(raw_data, dict):
+            raise MetadataValidationError("Metadata JSON root must be a key:value object (dictionary).")
+        if "object_name" not in raw_data:
+            raise MetadataValidationError("Metadata object is missing required 'object_name' field.")
+
+        data_copy = copy.deepcopy(raw_data)
+        obj_name = data_copy.pop("object_name")
+        return cls(object_name=obj_name, data=data_copy)
 
 
 # =====================================================================
@@ -274,7 +371,7 @@ class Layerfile:
         self.project_name = project_name
         self.version = 2
         self.timestamp = int(time.time())
-        
+
         self._data: Dict[str, Dict[str, Any]] = {
             obj_type: {} for obj_type in self.VALID_OBJECT_TYPES
         }
@@ -315,8 +412,7 @@ class Layerfile:
                 raise LayerfileError(f"Unsupported version: {self.version}")
 
             objects_registry = manifest.get("objects", {})
-            
-            # Load order matters: load stakes first so layers can validate against them
+
             load_order = ["stakes", "layers", "metadata"]
             for obj_type in load_order:
                 items = objects_registry.get(obj_type, {})
@@ -324,12 +420,14 @@ class Layerfile:
                     try:
                         raw_obj = zf.read(internal_path).decode('utf-8')
                         parsed_json = json.loads(raw_obj)
-                        
+
                         if obj_type == "stakes":
                             Stake.from_dict(parsed_json)
                         elif obj_type == "layers":
                             Layer.from_dict(parsed_json)
-                            
+                        elif obj_type == "metadata":
+                            Metadata.from_dict(parsed_json)
+
                         self._data[obj_type][obj_id] = parsed_json
                     except KeyError:
                         raise LayerfileError(
@@ -352,9 +450,7 @@ class Layerfile:
         return Stake.from_dict(raw_stake)
 
     def remove_stake(self, stake_id: str):
-        """
-        Removes a stake ONLY if it is not currently associated with any Layer.
-        """
+        """Removes a stake ONLY if it is not currently associated with any Layer."""
         if stake_id not in self._data["stakes"]:
             raise KeyError(f"No stake found with ID '{stake_id}'.")
 
@@ -384,7 +480,6 @@ class Layerfile:
 
         stake_obj = self.get_stake(stake_id)
         if stake_obj.stake_type == "reference":
-            # Generate a unique ID for the promoted hub stake
             new_hub_id = f"{stake_id}_hub"
             counter = 1
             while new_hub_id in self._data["stakes"]:
@@ -402,7 +497,7 @@ class Layerfile:
             hub_copy.stake_type = "hub"
             if hub_copy.name:
                 hub_copy.name = f"{hub_copy.name} (Promoted Hub)"
-            
+
             self.add_stake(new_hub_id, hub_copy)
             return new_hub_id
 
@@ -418,8 +513,7 @@ class Layerfile:
         """
         if not isinstance(layer, Layer):
             raise TypeError("Expected a 'Layer' instance.")
-        
-        # Verify stake existence and promote if it's a reference stake
+
         resolved_stake_id = self._resolve_layer_stake(layer.stake_id)
         layer.stake_id = resolved_stake_id
 
@@ -432,14 +526,7 @@ class Layerfile:
         return Layer.from_dict(raw_layer)
 
     def change_layer_stake(self, layer_id: str, new_stake_id: str, copy_existing: bool = False) -> str:
-        """
-        Changes the point of reference for a layer so the old stake can be freed/deleted.
-        
-        :param layer_id: The ID of the layer to update.
-        :param new_stake_id: The ID of the replacement stake (or the new ID if copy_existing=True).
-        :param copy_existing: If True, duplicates the layer's current stake under `new_stake_id`.
-        :return: The final stake_id bound to the layer.
-        """
+        """Changes the point of reference for a layer so the old stake can be freed/deleted."""
         layer = self.get_layer(layer_id)
 
         if copy_existing:
@@ -458,19 +545,56 @@ class Layerfile:
         return resolved_id
 
     # -------------------------------------------------------------------------
+    # Metadata Management (Supports Multiple Metadata Objects)
+    # -------------------------------------------------------------------------
+    def add_metadata(self, metadata_id: str, metadata: Metadata | Dict[str, Any]):
+        """
+        Validates and adds a Metadata object (or raw dictionary containing 'object_name')
+        to the Layerfile under `metadata/{metadata_id}.json`.
+        """
+        if isinstance(metadata, dict):
+            metadata = Metadata.from_dict(metadata)
+        elif not isinstance(metadata, Metadata):
+            raise TypeError("Expected a 'Metadata' instance or a dictionary.")
+
+        self._data["metadata"][metadata_id] = metadata.to_dict()
+        self.timestamp = int(time.time())
+
+    def get_metadata(self, metadata_id: str) -> Metadata:
+        """Retrieves a specific Metadata object by its ID."""
+        raw_meta = self.get_object("metadata", metadata_id)
+        return Metadata.from_dict(raw_meta)
+
+    def list_metadata_names(self) -> Dict[str, str]:
+        """
+        Returns a mapping of `{metadata_id: object_name}` for all Metadata objects
+        in the Layerfile so multiple metadata files can be easily differentiated.
+        """
+        return {
+            m_id: m_data.get("object_name", m_id)
+            for m_id, m_data in self._data["metadata"].items()
+        }
+
+    def remove_metadata(self, metadata_id: str):
+        """Removes a Metadata object from the Layerfile."""
+        if metadata_id not in self._data["metadata"]:
+            raise KeyError(f"No metadata found with ID '{metadata_id}'.")
+        del self._data["metadata"][metadata_id]
+        self.timestamp = int(time.time())
+
+    # -------------------------------------------------------------------------
     # Generic Object Methods
     # -------------------------------------------------------------------------
     def add_object(self, obj_type: str, obj_id: str, data: Dict[str, Any]):
         if obj_type not in self.VALID_OBJECT_TYPES:
             raise ValueError(f"Invalid object type. Must be one of: {self.VALID_OBJECT_TYPES}")
-        
+
         if obj_type == "stakes":
             self.add_stake(obj_id, Stake.from_dict(data))
         elif obj_type == "layers":
             self.add_layer(obj_id, Layer.from_dict(data))
-        else:
-            self._data[obj_type][obj_id] = data
-            self.timestamp = int(time.time())
+        elif obj_type == "metadata":
+            self.add_metadata(obj_id, Metadata.from_dict(data))
 
     def get_object(self, obj_type: str, obj_id: str) -> Dict[str, Any]:
         if obj_type not in self.VALID_OBJECT_TYPES:
@@ -483,6 +607,8 @@ class Layerfile:
     def remove_object(self, obj_type: str, obj_id: str):
         if obj_type == "stakes":
             self.remove_stake(obj_id)
+        elif obj_type == "metadata":
+            self.remove_metadata(obj_id)
         elif obj_type in self._data and obj_id in self._data[obj_type]:
             del self._data[obj_type][obj_id]
             self.timestamp = int(time.time())
@@ -497,7 +623,7 @@ class Layerfile:
     def save(self):
         """Compiles the in-memory data and writes the .lyr zip file to disk."""
         self.timestamp = int(time.time())
-        
+
         manifest = {
             "project_name": self.project_name,
             "version": self.version,
@@ -510,7 +636,7 @@ class Layerfile:
                 for obj_id, obj_data in objects.items():
                     internal_path = f"{obj_type}/{obj_id}.json"
                     manifest["objects"][obj_type][obj_id] = internal_path
-                    
+
                     json_bytes = json.dumps(obj_data, indent=4).encode('utf-8')
                     zf.writestr(internal_path, json_bytes)
 
