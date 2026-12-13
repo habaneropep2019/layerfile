@@ -27,7 +27,7 @@ A **Layerfile (`.lyr`)** is a portable spatial and design project container desi
 - [6. Validation & Rule Matrix](#6-validation--rule-matrix)
 - [7. C++11 Driver (`libcpplayerfile`)](#7-c11-driver-libcpplayerfile)
   - [Dependencies](#dependencies)
-  - [Building on Linux](#building-on-linux)
+  - [Building & Installing as a Shared Library on Linux](#building--installing-as-a-shared-library-on-linux)
   - [Building on Windows](#building-on-windows)
   - [Third-Party Credits & Acknowledgments](#third-party-credits--acknowledgments)
 - [License](#license)
@@ -341,7 +341,7 @@ When implementing or troubleshooting a Layerfile v2 driver, the following valida
 
 ## 7. C++11 Driver (`libcpplayerfile`)
 
-In addition to the native Python driver, Layerfile v2 provides **`libcpplayerfile`** (`layerfile.hpp` / `layerfile.cpp`), a C++11 library with full feature parity and interoperability with the Python implementation.
+In addition to the native Python driver, Layerfile v2 provides **`libcpplayerfile`** (`layerfile.hpp` / `layerfile.cpp`), a C++11 shared/static library with full feature parity and interoperability with the Python implementation.
 
 ### Dependencies
 * **JSON Parsing (All Platforms):** [JsonCpp](https://github.com/open-source-parsers/jsoncpp) (`libjsoncpp`)
@@ -349,7 +349,9 @@ In addition to the native Python driver, Layerfile v2 provides **`libcpplayerfil
   * **Linux / POSIX:** Native system `zlib` (`-lz`)
   * **Windows (`_WIN32`):** [miniz](https://github.com/richgel999/miniz) (`miniz.h` / `miniz.c` compiled directly into the library)
 
-### Building on Linux
+### Building & Installing as a Shared Library on Linux
+
+By default, the CMake configuration builds `libcpplayerfile.so` as a versioned shared library (`BUILD_SHARED_LIBS=ON`) and uses `GNUInstallDirs` to resolve standard multiarch paths (such as `/usr/local/lib/x86_64-linux-gnu/` and `/usr/local/include/` on Debian/Ubuntu).
 
 1. **Install dependencies:**
    * **Debian / Ubuntu:**
@@ -361,11 +363,20 @@ In addition to the native Python driver, Layerfile v2 provides **`libcpplayerfil
      sudo dnf install gcc-c++ cmake pkgconf-pkg-config jsoncpp-devel zlib-devel
      ```
 
-2. **Build with CMake:**
+2. **Compile and install to standard system directories:**
    ```bash
    mkdir build && cd build
-   cmake ..
-   make
+   cmake .. -DCMAKE_BUILD_TYPE=Release
+   make -j$(nproc)
+   sudo make install
+   sudo ldconfig
+   ```
+   > **Note:** By default, `sudo make install` installs to `/usr/local/...`. If you are building a system package and want to install directly into `/usr/lib/<arch>-linux-gnu/` and `/usr/include/`, pass `-DCMAKE_INSTALL_PREFIX=/usr` to the `cmake` command. To build a static library (`libcpplayerfile.a`) instead, pass `-DBUILD_SHARED_LIBS=OFF`.
+
+3. **Linking against `libcpplayerfile` in your application:**
+   Once installed and registered with `ldconfig`, include `<layerfile.hpp>` and link with `-lcpplayerfile`:
+   ```bash
+   g++ -std=c++11 main.cpp $(pkg-config --cflags --libs jsoncpp) -lcpplayerfile -lz -o my_app
    ```
 
 ### Building on Windows
