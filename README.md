@@ -3,7 +3,10 @@
 [![Format Version](https://img.shields.io/badge/Layerfile-v2.0-blue.svg)](#)
 [![Container](https://img.shields.io/badge/Container-ZIP_/_JSON-success.svg)](#)
 [![Python Compatibility](https://img.shields.io/badge/Python-3.10+-yellow.svg)](#)
-[![License: CC BY-SA 4.0](https://img.shields.io/badge/License-CC_BY--SA_4.0-lightgrey.svg)](https://creativecommons.org/licenses/by-sa/4.0/)
+[![C++ Standard](https://img.shields.io/badge/C++-11-00599C.svg)](#7-c11-driver-libcpplayerfile)
+[![Spec License: CC BY-SA 4.0](https://img.shields.io/badge/Spec_License-CC_BY--SA_4.0-lightgrey.svg)](https://creativecommons.org/licenses/by-sa/4.0/)
+[![Python License: MPL 2.0](https://img.shields.io/badge/Python_Driver-MPL_2.0-orange.svg)](https://mozilla.org/MPL/2.0/)
+[![C++ License: LGPL 2.1+](https://img.shields.io/badge/libcpplayerfile-LGPL_2.1+-blueviolet.svg)](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)
 
 A **Layerfile (`.lyr`)** is a portable spatial and design project container designed for speed, simplicity, and human-readability.
 
@@ -22,6 +25,11 @@ A **Layerfile (`.lyr`)** is a portable spatial and design project container desi
   - [Multiple Metadata Objects & Differentiation](#multiple-metadata-objects--differentiation)
   - [Metadata Schema & Structure](#metadata-schema--structure)
 - [6. Validation & Rule Matrix](#6-validation--rule-matrix)
+- [7. C++11 Driver (`libcpplayerfile`)](#7-c11-driver-libcpplayerfile)
+  - [Dependencies](#dependencies)
+  - [Building on Linux](#building-on-linux)
+  - [Building on Windows](#building-on-windows)
+  - [Third-Party Credits & Acknowledgments](#third-party-credits--acknowledgments)
 - [License](#license)
 
 ---
@@ -30,7 +38,7 @@ A **Layerfile (`.lyr`)** is a portable spatial and design project container desi
 
 While **Version 1** of the Layerfile format was a monolithic SQLite database with a renamed file extension, **Version 2** transitions to a standard **ZIP archive** containing structured, human-readable JSON files. This architectural shift prioritizes:
 
-* **Speed & Portability:** Can be parsed and written natively in Python using strictly standard library modules (`zipfile`, `json`, `dataclasses`), requiring zero third-party dependencies or database drivers.
+* **Speed & Portability:** Can be parsed and written natively in Python using strictly standard library modules (`zipfile`, `json`, `dataclasses`), requiring zero third-party dependencies or database drivers, or in C++11 via `libcpplayerfile`.
 * **Human Readability & Troubleshooting:** In the event of corruption or debugging, any user can rename a `.lyr` file to `.zip` (or run a standard `unzip` command) and inspect cleanly formatted text files in any basic text editor.
 
 > [!NOTE]
@@ -331,8 +339,67 @@ When implementing or troubleshooting a Layerfile v2 driver, the following valida
 
 ---
 
+## 7. C++11 Driver (`libcpplayerfile`)
+
+In addition to the native Python driver, Layerfile v2 provides **`libcpplayerfile`** (`layerfile.hpp` / `layerfile.cpp`), a C++11 library with full feature parity and interoperability with the Python implementation.
+
+### Dependencies
+* **JSON Parsing (All Platforms):** [JsonCpp](https://github.com/open-source-parsers/jsoncpp) (`libjsoncpp`)
+* **Compression / ZIP Backend:**
+  * **Linux / POSIX:** Native system `zlib` (`-lz`)
+  * **Windows (`_WIN32`):** [miniz](https://github.com/richgel999/miniz) (`miniz.h` / `miniz.c` compiled directly into the library)
+
+### Building on Linux
+
+1. **Install dependencies:**
+   * **Debian / Ubuntu:**
+     ```bash
+     sudo apt-get update && sudo apt-get install build-essential cmake pkg-config libjsoncpp-dev zlib1g-dev
+     ```
+   * **Fedora / RHEL:**
+     ```bash
+     sudo dnf install gcc-c++ cmake pkgconf-pkg-config jsoncpp-devel zlib-devel
+     ```
+
+2. **Build with CMake:**
+   ```bash
+   mkdir build && cd build
+   cmake ..
+   make
+   ```
+
+### Building on Windows
+
+1. **Prepare dependencies:**
+   * Install `jsoncpp` via [vcpkg](https://github.com/microsoft/vcpkg):
+     ```powershell
+     vcpkg install jsoncpp:x64-windows
+     ```
+   * Ensure `miniz.h` and `miniz.c` are placed in the root source directory alongside `layerfile.hpp` and `layerfile.cpp`.
+
+2. **Build with CMake (Visual Studio / MSVC):**
+   ```powershell
+   mkdir build
+   cd build
+   cmake .. -DCMAKE_TOOLCHAIN_FILE="C:/path/to/vcpkg/scripts/buildsystems/vcpkg.cmake"
+   cmake --build . --config Release
+   ```
+
+### Third-Party Credits & Acknowledgments
+* **`miniz`**: The Windows build of `libcpplayerfile` utilizes [miniz](https://github.com/richgel999/miniz) by Rich Geldreich and contributors for ZIP archive reading and DEFLATE compression. `miniz` is licensed under the MIT License ([view `miniz` LICENSE](https://github.com/richgel999/miniz/blob/master/LICENSE)).
+* **`JsonCpp`**: JSON serialization and parsing in `libcpplayerfile` is powered by [JsonCpp](https://github.com/open-source-parsers/jsoncpp), licensed under the MIT License / Public Domain.
+* **`zlib`**: The Linux build of `libcpplayerfile` utilizes `zlib` by Jean-loup Gailly and Mark Adler.
+
+---
+
 ## License
 
+**Layerfile Format Specification:**  
 Layerfile Format © 2026 by Alec Bloss is licensed under CC BY-SA 4.0. To view a copy of this license, visit https://creativecommons.org/licenses/by-sa/4.0/
 
-The Python driver for working with Layerfiles is © 2026 by Alec Bloss, and is licensed under the Mozilla Public License, v 2.0. If a copy of the MPL was not distributed with this file, you can obtain one at https://mozilla.org/MPL/2.0/.
+**Python Driver (`layerfile.py`):**  
+The Python driver for working with Layerfiles is © 2026 by Alec Bloss, and is licensed under the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, you can obtain one at https://mozilla.org/MPL/2.0/.
+
+**C++11 Driver (`libcpplayerfile`):**  
+`libcpplayerfile` is © 2026 by Alec Bloss, and is licensed under the GNU Lesser General Public License v2.1 or later (`LGPL-2.1-or-later`). To view a copy of this license, visit https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html.
+```
