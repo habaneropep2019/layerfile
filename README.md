@@ -1,7 +1,7 @@
 # Layerfile (`.lyr`) Version 2: Format Specification & Guide
 
 [![Format Version](https://img.shields.io/badge/Layerfile-v2.0-blue.svg)](#)
-[![Container](https://img.shields.io/badge/Container-ZIP_/_JSON-success.svg)](#)
+[![Container](https://img.shields.io/badge/Container-ZIP_/_JSON_/_Binary-success.svg)](#)
 [![Python Compatibility](https://img.shields.io/badge/Python-3.10+-yellow.svg)](#)
 [![C++ Standard](https://img.shields.io/badge/C++-11-00599C.svg)](#7-c11-driver-libcpplayerfile)
 [![Spec License: CC BY-SA 4.0](https://img.shields.io/badge/Spec_License-CC_BY--SA_4.0-lightgrey.svg)](https://creativecommons.org/licenses/by-sa/4.0/)
@@ -21,6 +21,11 @@ A **Layerfile (`.lyr`)** is a portable spatial and design project container desi
   - [Relational Stake Rules](#relational-stake-rules)
   - [Layer Schema](#layer-schema)
   - [Features & Points](#features--points)
+  - [Binary Point Cloud Extension (`LYRB`)](#binary-point-cloud-extension-lyrb)
+    - [Why Binary Points?](#why-binary-points)
+    - [Binary File Structure (`<layer_id>_points.bin`)](#binary-file-structure-layer_id_pointsbin)
+    - [Feature Binary Descriptor (`binary_points`)](#feature-binary-descriptor-binary_points)
+  - [Bidirectional Point Format Conversion (JSON ⇄ Binary)](#bidirectional-point-format-conversion-json--binary)
 - [5. Object Type 3: Metadata](#5-object-type-3-metadata)
   - [Multiple Metadata Objects & Differentiation](#multiple-metadata-objects--differentiation)
   - [Metadata Schema & Structure](#metadata-schema--structure)
@@ -36,9 +41,10 @@ A **Layerfile (`.lyr`)** is a portable spatial and design project container desi
 
 ## 1. Overview & Philosophy
 
-While **Version 1** of the Layerfile format was a monolithic SQLite database with a renamed file extension, **Version 2** transitions to a standard **ZIP archive** containing structured, human-readable JSON files. This architectural shift prioritizes:
+While **Version 1** of the Layerfile format was a monolithic SQLite database with a renamed file extension, **Version 2** transitions to a standard **ZIP archive** containing structured, human-readable JSON files and optional high-performance columnar binary files. This architectural shift prioritizes:
 
-* **Speed & Portability:** Can be parsed and written natively in Python using strictly standard library modules (`zipfile`, `json`, `dataclasses`), requiring zero third-party dependencies or database drivers, or in C++11 via `libcpplayerfile`.
+* **Speed & Portability:** Can be parsed and written natively in Python using strictly standard library modules (`zipfile`, `json`, `array`, `struct`, `dataclasses`), requiring zero third-party dependencies or database drivers, or in C++11 via `libcpplayerfile`.
+* **Scalability:** Standard layers use human-readable JSON files. For large point clouds (hundreds of thousands or millions of points), companion columnar binary files (`layers/<layer_id>_points.bin`) provide sub-millisecond memory-mapping and zero-overhead buffer loading.
 * **Human Readability & Troubleshooting:** In the event of corruption or debugging, any user can rename a `.lyr` file to `.zip` (or run a standard `unzip` command) and inspect cleanly formatted text files in any basic text editor.
 
 > [!NOTE]
@@ -48,14 +54,15 @@ While **Version 1** of the Layerfile format was a monolithic SQLite database wit
 
 ## 2. Archive Architecture
 
-When extracted, a Layerfile v2 archive organizes its contents into a root manifest file (`in.txt`) and up to three virtual subdirectories corresponding to the three valid object types: `layers`, `stakes`, and `metadata`.
+When extracted, a Layerfile v2 archive organizes its contents into a root manifest file (`in.txt`) and up to three virtual subdirectories corresponding to the three valid object types: `layers`, `stakes`, and `metadata`. Layers with high-density point clouds store their geometries in an adjacent binary points file (`<layer_id>_points.bin`).
 
 ```text
 project_name.lyr (ZIP Archive)
 ├── in.txt
 ├── layers/
 │   ├── utility_trench.json
-│   └── road_grade.json
+│   ├── terrain_survey.json
+│   └── terrain_survey_points.bin    <-- Optional companion binary points file
 ├── stakes/
 │   ├── main_hub_a.json
 │   └── temp_ref_01.json
@@ -71,7 +78,7 @@ To be considered a valid Layerfile v2, the root of the `.lyr` archive **must** c
 
 `in.txt` serves two vital functions:
 1. **Header Information:** Stores the human-readable `project_name`, the format `version` (`2`), and the last-modified Unix Epoch `timestamp`.
-2. **Object Registry:** Acts as a complete inventory of every object inside the archive, mapping each object's unique ID to its internal file path within the ZIP bundle.
+2. **Object Registry:** Acts as a complete inventory of every primary object inside the archive, mapping each object's unique ID to its internal file path within the ZIP bundle. Companion binary files can optionally be referenced under `"layer_binary_files"`.
 
 > [!IMPORTANT]
 > If an object file exists in the archive's folders but is not registered in `in.txt`, it is ignored by the driver. Conversely, if an object is listed in `in.txt` but the corresponding file is missing from the archive, the Layerfile is considered corrupted.
@@ -86,7 +93,8 @@ To be considered a valid Layerfile v2, the root of the `.lyr` archive **must** c
     "timestamp": 1708795200,
     "objects": {
         "layers": {
-            "utility_trench": "layers/utility_trench.json"
+            "utility_trench": "layers/utility_trench.json",
+            "terrain_survey": "layers/terrain_survey.json"
         },
         "stakes": {
             "main_hub_a": "stakes/main_hub_a.json",
@@ -97,6 +105,9 @@ To be considered a valid Layerfile v2, the root of the `.lyr` archive **must** c
             "crs_details": "metadata/crs_details.json",
             "environment": "metadata/environment.json"
         }
+    },
+    "layer_binary_files": {
+        "terrain_survey": "layers/terrain_survey_points.bin"
     }
 }
 ```
@@ -173,6 +184,7 @@ Every layer **must** be associated with a stake via its `stake_id` property. To 
 | `name` | `String` \| `Null` | ❌ | Human-readable name for the layer. Defaults to `null`. |
 | `timestamp` | `Integer` | ✅ | Unix Epoch timestamp of when the layer was created or last modified. |
 | `features` | `Object` | ✅ | A dictionary of Feature objects mapped by their unique `feature_id`. |
+| `points_binary_file` | `String` \| `Null` | ❌ | Internal path to companion binary points file (e.g., `"layers/terrain_survey_points.bin"`). Only present when binary point storage is enabled for the layer. |
 | `metadata` | `Object` | ❌ | Arbitrary key-value metadata describing the layer as a whole. Defaults to `{}`. |
 
 ---
@@ -192,24 +204,25 @@ Every feature must belong to one of three vertical categories:
 > A layer can contain any combination of the three categories. However, as a best practice, any layer containing a `sub-surface` feature or a `supra-surface` feature should also contain a `surface` feature to serve as a ground-grade baseline. If a layer has `sub-surface` or `supra-surface` features without a corresponding `surface` feature, the driver will emit a non-fatal warning to the user, but will still allow the file to save.
 
 #### Feature Types & Point Attributes
-Every feature specifies a `feature_type`. While types can vary, the most common is `"line"` (an ordered sequence of points used to plot a line).
+Every feature specifies a `feature_type`. Common types include `"line"` and `"point_cloud"`.
 
-Each point in a `"line"` feature is a flat `key:value` dictionary:
+In JSON mode, each point in a feature is a flat `key:value` dictionary:
 * **Required Attributes:** `latitude` and `longitude`.
 * **Pre-defined Standard Attributes:** `elevation`, `HDOP`, `VDOP`, `PDOP`, and `timestamp`.
-* **User-Defined Attributes:** Users may define any custom `key:value` attributes on a point (e.g., storing 3D design parameters, CAD model references, pipe diameters, or soil conditions).
+* **User-Defined Attributes:** Users may define any custom `key:value` attributes on a point (e.g., storing 3D design parameters, CAD model references, pipe diameters, intensity, or classification).
 
 #### Feature Schema
 
 | Field | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `category` | `String` | ✅ | Must be `"sub-surface"`, `"surface"`, or `"supra-surface"`. |
-| `feature_type` | `String` | ✅ | The type of feature (most commonly `"line"`). |
-| `points` | `Array<Object>` | ⚠️ | **Required if `feature_type` is `"line"`.** An ordered array of point dictionaries containing at least `latitude` and `longitude`. |
+| `feature_type` | `String` | ✅ | The geometry or data type (e.g., `"line"`, `"point_cloud"`). |
+| `points` | `Array<Object>` | ⚠️ | **Required in pure-JSON mode if `feature_type` is `"line"`.** An ordered array of point dictionaries containing at least `latitude` and `longitude`. Omitted when `binary_points` is used. |
+| `binary_points` | `Object` | ⚠️ | **Required in binary points mode.** Contains block offsets and column metadata pointing into the companion `.bin` file. |
 | `data` | `Object` | ❌ | Used to store feature-level properties or non-point generation data. Defaults to `{}`. |
 
 <details>
-<summary><b>📄 View Example Layer File (<code>layers/utility_trench.json</code>)</b> (Click to expand)</summary>
+<summary><b>📄 View Example Layer File in Pure-JSON Mode (<code>layers/utility_trench.json</code>)</b> (Click to expand)</summary>
 
 ```json
 {
@@ -273,6 +286,117 @@ Each point in a `"line"` feature is a flat `key:value` dictionary:
 
 ---
 
+### Binary Point Cloud Extension (`LYRB`)
+
+#### Why Binary Points?
+Parsing hundreds of thousands or millions of points formatted as JSON text introduces severe memory overhead and CPU bottlenecks. To maintain native speed while retaining portability, Layerfile v2 supports the **Columnar Binary Point Extension (`LYRB`)**.
+
+Points are saved to a companion file in the same directory: `layers/<layer_id>_points.bin`. This allows reading contiguous binary float/integer buffers directly into memory via `np.frombuffer()` or C++ `std::memcpy` in milliseconds with zero loss in precision.
+
+#### Binary File Structure (`<layer_id>_points.bin`)
+The binary companion file uses little-endian byte ordering throughout:
+
+1. **Header (12 bytes):**
+   * **Magic Bytes (4 bytes):** ASCII `"LYRB"` (`0x4C 0x59 0x52 0x42`)
+   * **Format Version (4 bytes, `uint32_le`):** `1`
+   * **Feature Block Count (4 bytes, `uint32_le`):** Number of feature point blocks stored in the file
+
+2. **Columnar Feature Blocks:**
+   Each feature's points are packed sequentially at the byte `offset` specified in the layer's JSON manifest. Each column in the block contains:
+   * **Validity Flag (1 byte):** `0x00` if all values are non-null; `0x01` if preceded by a bit-packed validity mask (`ceil(count / 8)` bytes, 1 bit per row).
+   * **Column Payload:**
+     * `float64`: Contiguous 8-byte IEEE 754 doubles (`count * 8` bytes)
+     * `int64`: Contiguous 8-byte signed integers (`count * 8` bytes)
+     * `uint8`: Contiguous 1-byte unsigned values (`count` bytes)
+     * `string` / `json`: Repeated sequence of `[length: uint32_le] [utf8_bytes...]`
+
+#### Feature Binary Descriptor (`binary_points`)
+When binary points are active, the feature omits the inline `"points"` array in `<layer_id>.json` and replaces it with a `"binary_points"` descriptor:
+
+```json
+{
+    "category": "surface",
+    "feature_type": "point_cloud",
+    "binary_points": {
+        "offset": 12,
+        "count": 500000,
+        "byte_length": 16000000,
+        "columns": [
+            {"name": "latitude", "type": "float64"},
+            {"name": "longitude", "type": "float64"},
+            {"name": "elevation", "type": "float64"},
+            {"name": "intensity", "type": "int64"}
+        ]
+    },
+    "data": {}
+}
+```
+
+---
+
+### Bidirectional Point Format Conversion (JSON ⇄ Binary)
+
+Both the Python driver and the C++ library (`libcpplayerfile`) provide built-in functions to convert point clouds between pure-JSON and binary representation in both directions.
+
+#### In Python:
+```python
+from layerfile import Layerfile
+
+lf = Layerfile("survey.lyr")
+
+# Convert a single layer's points
+lf.convert_layer_to_binary("scan_01")   # Packs points into layers/scan_01_points.bin
+lf.convert_layer_to_json("scan_02")     # Inlines points as JSON dictionaries
+
+# Convert all layers across the entire project
+lf.convert_all_layers_to_binary()
+# lf.convert_all_layers_to_json()
+
+# Conversions can also be called directly on a Layer instance
+layer = lf.get_layer("scan_01")
+layer.convert_to_json()
+
+# Saving commits the conversions and removes stale companion files automatically
+lf.save()
+```
+
+#### High-Speed Columnar Buffer API (Python):
+```python
+# Create 1,000,000 points without creating 1,000,000 Python dicts!
+feat = Feature(category="surface", feature_type="point_cloud")
+feat.set_columns(
+    latitude=lat_array,    # list, array('d'), memoryview, or numpy.ndarray
+    longitude=lon_array,
+    extra_columns={
+        "elevation": ("float64", elev_array),
+        "intensity": ("int64", intensity_array)
+    }
+)
+```
+
+#### In C++11:
+```cpp
+#include "layerfile.hpp"
+
+lyr::Layerfile lf("survey.lyr");
+
+// Convert a single layer
+lf.convert_layer_to_binary("scan_01");
+lf.convert_layer_to_json("scan_02");
+
+// Convert all layers
+lf.convert_all_layers_to_binary();
+// lf.convert_all_layers_to_json();
+
+// Convert on a Layer instance
+lyr::Layer& layer = lf.get_layer_mutable("scan_01");
+layer.convert_to_binary();
+
+lf.save();
+```
+
+---
+
 ## 5. Object Type 3: Metadata
 
 **Metadata** objects are general-purpose JSON files stored inside the `metadata/` directory and registered under the `"metadata"` section of `in.txt`.
@@ -331,7 +455,9 @@ When implementing or troubleshooting a Layerfile v2 driver, the following valida
 | File header starts with `SQLite format 3` | 🔴 **Fatal Error** | Reject file as Layerfile v1; instruct user to migrate or use v1 driver. |
 | Missing or corrupted `in.txt` | 🔴 **Fatal Error** | Reject archive as an invalid Layerfile v2. |
 | File listed in `in.txt` is missing from ZIP | 🔴 **Fatal Error** | Raise integrity error. |
-| Coordinates out of bounds (`lat` not in `-90..90` or `lon` not in `-180..180`) | 🔴 **Fatal Error** | Reject Stake or Feature Point. |
+| Layer references `points_binary_file` missing from ZIP | 🔴 **Fatal Error** | Raise integrity error. |
+| Binary points file missing `LYRB` magic or version unsupported | 🔴 **Fatal Error** | Reject binary points stream (`LayerfileError`). |
+| Coordinates out of bounds (`lat` not in `-90..90` or `lon` not in `-180..180`) | 🔴 **Fatal Error** | Reject Stake, Feature Point, or Binary Column. |
 | Metadata root is not a `key:value` JSON object or is missing `object_name` | 🔴 **Fatal Error** | Reject Metadata object (`MetadataValidationError`). |
 | Deleting a Stake associated with a Layer | 🔴 **Fatal Error** | Block deletion (`StakeInUseError`) until the Layer is reassigned to another Stake. |
 | Associating a `reference` Stake with a Layer | 🟡 **Warning / Auto-Action** | Emit warning, duplicate the `reference` Stake as a `hub` Stake, and bind Layer to the new `hub`. |
@@ -341,7 +467,7 @@ When implementing or troubleshooting a Layerfile v2 driver, the following valida
 
 ## 7. C++11 Driver (`libcpplayerfile`)
 
-In addition to the native Python driver, Layerfile v2 provides **`libcpplayerfile`** (`layerfile.hpp` / `layerfile.cpp`), a C++11 shared/static library with full feature parity and interoperability with the Python implementation.
+In addition to the native Python driver, Layerfile v2 provides **`libcpplayerfile`** (`layerfile.hpp` / `layerfile.cpp`), a C++11 shared/static library with full feature parity, binary point cloud support, and interoperability with the Python implementation.
 
 ### Dependencies
 * **JSON Parsing (All Platforms):** [JsonCpp](https://github.com/open-source-parsers/jsoncpp) (`libjsoncpp`)

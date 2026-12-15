@@ -105,23 +105,81 @@ namespace lyr {
     };
 
     // =====================================================================
+    // Binary Point Column Container (For High-Speed Point Clouds)
+    // =====================================================================
+    enum class ColumnType {
+        Float64,
+        Int64,
+        UInt8,
+        String,
+        Json
+    };
+
+    struct PointColumn {
+        std::string name;
+        ColumnType type;
+        std::vector<double> f64_values;
+        std::vector<int64_t> i64_values;
+        std::vector<uint8_t> u8_values;
+        std::vector<std::string> str_values;
+        std::vector<uint8_t> validity_mask; // Bit-packed (1 bit per row)
+
+        PointColumn();
+        PointColumn(const std::string& col_name, ColumnType col_type);
+
+        size_t size() const;
+        bool is_valid(size_t row_idx) const;
+    };
+
+    // =====================================================================
     // Data Model 2: Feature & Layer
     // =====================================================================
     struct Feature {
         std::string category;     // "sub-surface", "surface", "supra-surface"
-        std::string feature_type; // Default "line"
+        std::string feature_type; // Default "line" (or "point_cloud", etc.)
         std::vector<Json::Value> points;
         Json::Value data;         // Must be Json::objectValue
 
         Feature();
         explicit Feature(const std::string& cat, const std::string& type = "line");
 
+        // Standard JSON Point API
         static void validate_point(const Json::Value& pt, size_t idx = 0);
         void add_point(double latitude, double longitude,
                        const Json::Value& extra_attributes = Json::Value(Json::objectValue));
+
+        // High-Performance Columnar / Point-Cloud API
+        size_t point_count() const;
+        bool has_columnar_data() const;
+        void set_coordinates_columnar(const std::vector<double>& latitudes,
+                                      const std::vector<double>& longitudes);
+        void set_float64_column(const std::string& attr_name, const std::vector<double>& values);
+        void set_int64_column(const std::string& attr_name, const std::vector<int64_t>& values);
+        void set_uint8_column(const std::string& attr_name, const std::vector<uint8_t>& values);
+        void set_string_column(const std::string& attr_name, const std::vector<std::string>& values);
+
+        const std::vector<PointColumn>& get_columns() const;
+        const PointColumn& get_column(const std::string& attr_name) const;
+        const std::vector<Json::Value>& materialize_points();
+
+        // Bidirectional Conversion Functions
+        void convert_to_binary();
+        void convert_to_json();
+
         void validate() const;
         Json::Value to_json() const;
-        static Feature from_json(const Json::Value& j);
+        Json::Value to_binary_json(std::string& binary_stream_append) const;
+
+        static Feature from_json(const Json::Value& j,
+                                 const uint8_t* bin_data = nullptr,
+                                 size_t bin_size = 0);
+
+    private:
+        mutable std::vector<PointColumn> columns_;
+        mutable bool columns_authoritative_;
+
+        void sync_columns_from_points() const;
+        void sync_points_from_columns();
     };
 
     struct Layer {
@@ -129,17 +187,34 @@ namespace lyr {
         std::string name;
         int64_t timestamp;
         std::map<std::string, Feature> features;
-        Json::Value metadata; // Must be Json::objectValue
+        Json::Value metadata;    // Must be Json::objectValue
+        bool use_binary_points;  // When true, saves points to layers/<layer_id>_points.bin
 
         Layer();
-        explicit Layer(const std::string& stake, const std::string& layer_name = "");
+        explicit Layer(const std::string& stake,
+                       const std::string& layer_name = "",
+                       bool binary_points = false);
 
         void add_feature(const std::string& feature_id, const Feature& feat,
                          WarningHandler warn_cb = default_warning_handler);
         void check_category_composition(WarningHandler warn_cb = default_warning_handler) const;
+
+        // Bidirectional Conversion Functions
+        void convert_to_binary();
+        void convert_to_json();
+
         void validate() const;
+
+        // Pure JSON Serialization
         Json::Value to_json(WarningHandler warn_cb = default_warning_handler) const;
-        static Layer from_json(const Json::Value& j);
+
+        // Hybrid JSON + Binary Points Serialization
+        Json::Value to_json_and_binary(const std::string& binary_internal_path,
+                                       std::string& out_binary_blob,
+                                       WarningHandler warn_cb = default_warning_handler) const;
+
+                                       static Layer from_json(const Json::Value& j,
+                                                              const std::string* binary_blob = nullptr);
     };
 
     // =====================================================================
@@ -175,6 +250,12 @@ namespace lyr {
         int version() const;
         int64_t timestamp() const;
 
+        // Bidirectional Point Conversion Functions
+        void convert_layer_to_binary(const std::string& layer_id);
+        void convert_layer_to_json(const std::string& layer_id);
+        void convert_all_layers_to_binary();
+        void convert_all_layers_to_json();
+
         // Stake Management
         void add_stake(const std::string& stake_id, const Stake& stake);
         const Stake& get_stake(const std::string& stake_id) const;
@@ -183,7 +264,10 @@ namespace lyr {
 
         // Layer Management
         void add_layer(const std::string& layer_id, Layer layer);
+        void add_layer(const std::string& layer_id, Layer layer, bool use_binary_points);
         const Layer& get_layer(const std::string& layer_id) const;
+        Layer& get_layer_mutable(const std::string& layer_id);
+        void set_layer_binary_mode(const std::string& layer_id, bool use_binary_points);
         std::string change_layer_stake(const std::string& layer_id,
                                        const std::string& new_stake_id,
                                        bool copy_existing = false);
